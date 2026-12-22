@@ -734,7 +734,7 @@ impl Config {
 
     /// Get the currently active MT5 account from common.ini
     pub fn current_account(&self) -> Option<CurrentAccount> {
-        self.mt5_dir()
+        self.data_dir()
             .and_then(|d| CurrentAccount::from_common_ini(&d))
     }
 
@@ -748,7 +748,7 @@ impl Config {
 
     /// Get all available servers that have symbol data
     pub fn available_servers(&self) -> Vec<String> {
-        let mt5_dir = match self.mt5_dir() {
+        let mt5_dir = match self.data_dir() {
             Some(d) => d,
             None => return Vec::new(),
         };
