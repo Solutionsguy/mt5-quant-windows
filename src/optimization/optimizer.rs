@@ -95,6 +95,16 @@ impl OptimizationRunner {
         }
 
         // Kill any existing MT5/agent processes to avoid stale zombies
+        #[cfg(target_os = "windows")]
+        {
+            let _ = Command::new("taskkill")
+                .args(["/IM", "terminal64.exe", "/F"])
+                .output();
+            let _ = Command::new("taskkill")
+                .args(["/IM", "metatester64.exe", "/F"])
+                .output();
+        }
+        #[cfg(not(target_os = "windows"))]
         for pat in &["terminal64\\.exe", "metatester64\\.exe"] {
             let _ = Command::new("pkill").args(["-KILL", "-f", pat]).output();
         }
@@ -103,7 +113,7 @@ impl OptimizationRunner {
         // Generate job ID and log file
         let timestamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
         let job_id = format!("opt_{}", timestamp);
-        let log_file = PathBuf::from(format!("/tmp/mt5opt_{}.log", timestamp));
+        let log_file = std::env::temp_dir().join(format!("mt5opt_{}.log", timestamp));
 
         // Calculate agent count: 75% of available CPUs, or configured value
         let cpu_count = std::thread::available_parallelism()
@@ -123,10 +133,17 @@ impl OptimizationRunner {
             .terminal_dir
             .as_ref()
             .ok_or_else(|| anyhow!("terminal_dir not configured"))?;
+        let data_dir = self
+            .config
+            .data_dir()
+            .unwrap_or_else(|| PathBuf::from(mt5_dir));
+        #[cfg(target_os = "windows")]
+        let wine_exe = "";
+        #[cfg(not(target_os = "windows"))]
         let wine_exe = self
             .config
             .wine_executable
-            .as_ref()
+            .as_deref()
             .ok_or_else(|| anyhow!("wine_executable not configured"))?;
 
         // Resolve the .set filename MT5 will actually load: basename of set_file,
@@ -143,9 +160,16 @@ impl OptimizationRunner {
             };
 
         // Write .set file as UTF-16LE with BOM directly to MT5 tester directory
+        #[cfg(target_os = "windows")]
+        let wine_prefix_dir = data_dir.clone();
+        #[cfg(not(target_os = "windows"))]
         let wine_prefix_dir = self.get_wine_prefix_dir(mt5_dir)?;
-        let tester_dir =
-            wine_prefix_dir.join("drive_c/Program Files/MetaTrader 5/MQL5/Profiles/Tester");
+        let tester_dir = self
+            .config
+            .tester_profiles_dir
+            .as_ref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| data_dir.join("MQL5").join("Profiles").join("Tester"));
         fs::create_dir_all(&tester_dir)
             .map_err(|e| anyhow!("create_dir_all({}) failed: {}", tester_dir.display(), e))?;
         let dst_set_file = tester_dir.join(&set_param);
@@ -160,10 +184,10 @@ impl OptimizationRunner {
 
         // Reset OptMode in terminal.ini
         // Patch terminal.ini [Tester] section with optimization params (primary mechanism)
-        let terminal_ini = if Path::new(mt5_dir).join("config").exists() {
-            Path::new(mt5_dir).join("config").join("terminal.ini")
+        let terminal_ini = if data_dir.join("config").exists() {
+            data_dir.join("config").join("terminal.ini")
         } else {
-            Path::new(mt5_dir).join("terminal.ini")
+            data_dir.join("terminal.ini")
         };
         let mt5_ini_text = if terminal_ini.exists() {
             read_file_as_utf8(&terminal_ini).unwrap_or_default()
@@ -226,7 +250,13 @@ impl OptimizationRunner {
 
         // Write /config: INI to trigger tester/optimizer mode
         // For /config: format, Expert path is relative to MQL5/Experts/ (no Experts\ prefix)
-        let opt_config_win = r"C:\mt5opt_config.ini";
+        #[cfg(target_os = "windows")]
+        let opt_config_host = std::env::temp_dir().join("mt5opt_config.ini");
+        #[cfg(target_os = "windows")]
+        let opt_config_win = opt_config_host.to_string_lossy().to_string();
+        #[cfg(not(target_os = "windows"))]
+        let opt_config_win = r"C:\mt5opt_config.ini".to_string();
+        #[cfg(not(target_os = "windows"))]
         let opt_config_host = wine_prefix_dir.join("drive_c").join("mt5opt_config.ini");
         let mut opt_ini = String::new();
         if let Some(login) = &self.config.backtest_login {
@@ -257,6 +287,9 @@ impl OptimizationRunner {
         opt_ini.push_str(&format!("Leverage={}\n", params.leverage));
         opt_ini.push_str("Execution=10\n");
         opt_ini.push_str("Visual=0\n");
+        #[cfg(target_os = "windows")]
+        opt_ini.push_str("Report=mt5mcp_opt_report.htm\n");
+        #[cfg(not(target_os = "windows"))]
         opt_ini.push_str("Report=..\\..\\mt5mcp_opt_report.htm\n");
         opt_ini.push_str("ReplaceReport=1\n");
         opt_ini.push_str("ShutdownTerminal=1\n");
@@ -265,53 +298,68 @@ impl OptimizationRunner {
         }
         fs::write(&opt_config_host, opt_ini.as_bytes())?;
 
-        // Build launch script (macOS-compatible with /config: to trigger tester mode)
-        let wine_bin = Path::new(wine_exe);
-        let wine_root = wine_bin
-            .parent()
-            .and_then(|p| p.parent())
-            .ok_or_else(|| anyhow!("Cannot derive Wine root from wine_exe"))?;
-        let ext_libs = wine_root.join("lib").join("external");
-        let wine_libs = wine_root.join("lib");
-        let dyld = format!(
-            "{}:{}:/usr/lib:/usr/local/lib",
-            ext_libs.display(),
-            wine_libs.display()
-        );
-        let terminal_host = wine_prefix_dir
-            .join("drive_c")
-            .join("Program Files")
-            .join("MetaTrader 5")
-            .join("terminal64.exe");
+        #[cfg(target_os = "windows")]
+        let child = {
+            let _ = wine_exe;
+            let terminal_exe = Path::new(mt5_dir).join("terminal64.exe");
+            Command::new(&terminal_exe)
+                .arg(format!("/config:{}", opt_config_win))
+                .current_dir(mt5_dir)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| anyhow!("spawn {} failed: {}", terminal_exe.display(), e))?
+        };
+        #[cfg(not(target_os = "windows"))]
+        let child = {
+            // Build launch script (macOS-compatible with /config: to trigger tester mode)
+            let wine_bin = Path::new(wine_exe);
+            let wine_root = wine_bin
+                .parent()
+                .and_then(|p| p.parent())
+                .ok_or_else(|| anyhow!("Cannot derive Wine root from wine_exe"))?;
+            let ext_libs = wine_root.join("lib").join("external");
+            let wine_libs = wine_root.join("lib");
+            let dyld = format!(
+                "{}:{}:/usr/lib:/usr/local/lib",
+                ext_libs.display(),
+                wine_libs.display()
+            );
+            let terminal_host = wine_prefix_dir
+                .join("drive_c")
+                .join("Program Files")
+                .join("MetaTrader 5")
+                .join("terminal64.exe");
 
-        let script = format!(
-            "#!/bin/sh\n\
-             export DYLD_FALLBACK_LIBRARY_PATH='{dyld}'\n\
-             export WINEPREFIX='{prefix}'\n\
-             export WINEDEBUG='-all'\n\
-             nohup taskset -c 0-$(( {max_agents} - 1 )) '{wine}' '{terminal}' '/config:{config}' >/dev/null 2>&1 &\n",
-            dyld     = dyld,
-            prefix   = wine_prefix_dir.display(),
-            wine     = wine_exe,
-            terminal = terminal_host.display(),
-            config   = opt_config_win,
-            max_agents = max_agents,
-        );
+            let script = format!(
+                "#!/bin/sh\n\
+                 export DYLD_FALLBACK_LIBRARY_PATH='{dyld}'\n\
+                 export WINEPREFIX='{prefix}'\n\
+                 export WINEDEBUG='-all'\n\
+                 nohup taskset -c 0-$(( {max_agents} - 1 )) '{wine}' '{terminal}' '/config:{config}' >/dev/null 2>&1 &\n",
+                dyld     = dyld,
+                prefix   = wine_prefix_dir.display(),
+                wine     = wine_exe,
+                terminal = terminal_host.display(),
+                config   = opt_config_win,
+                max_agents = max_agents,
+            );
 
-        let script_path = std::env::temp_dir().join("mt5opt_launch.sh");
-        fs::write(&script_path, &script)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755))?;
-        }
+            let script_path = std::env::temp_dir().join("mt5opt_launch.sh");
+            fs::write(&script_path, &script)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755))?;
+            }
 
-        let child = Command::new("/bin/sh")
-            .arg(&script_path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| anyhow!("spawn /bin/sh {} failed: {}", script_path.display(), e))?;
+            Command::new("/bin/sh")
+                .arg(&script_path)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| anyhow!("spawn /bin/sh {} failed: {}", script_path.display(), e))?
+        };
 
         let pid = child.id();
 
@@ -425,6 +473,9 @@ impl OptimizationRunner {
 
         let meta_path = jobs_dir.join(format!("{}.json", job_id));
         let started_at = Utc::now().to_rfc3339();
+        #[cfg(target_os = "windows")]
+        let report_path = wine_prefix.join("mt5mcp_opt_report");
+        #[cfg(not(target_os = "windows"))]
         let report_path = wine_prefix.join("drive_c").join("mt5mcp_opt_report");
 
         let metadata = serde_json::json!({

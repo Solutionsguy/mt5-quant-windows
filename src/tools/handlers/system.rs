@@ -228,11 +228,15 @@ pub async fn handle_verify_setup(config: &Config) -> Result<Value> {
         }
     };
 
-    let wine_ok = config
-        .wine_executable
-        .as_ref()
-        .map(|p| Path::new(p).exists())
-        .unwrap_or(false);
+    let wine_ok = if cfg!(target_os = "windows") {
+        true
+    } else {
+        config
+            .wine_executable
+            .as_ref()
+            .map(|p| Path::new(p).exists())
+            .unwrap_or(false)
+    };
     let term_ok = config
         .terminal_dir
         .as_ref()
@@ -245,7 +249,11 @@ pub async fn handle_verify_setup(config: &Config) -> Result<Value> {
 
     checks.insert(
         "wine_executable".into(),
-        check(&config.wine_executable, false),
+        if cfg!(target_os = "windows") {
+            json!({ "ok": true, "detail": "Not required on Windows" })
+        } else {
+            check(&config.wine_executable, false)
+        },
     );
     checks.insert("terminal_dir".into(), check(&config.terminal_dir, true));
     checks.insert("experts_dir".into(), check(&config.experts_dir, true));
@@ -520,11 +528,15 @@ async fn validate_configuration(config: &Config) -> ConfigStatus {
     let config_path = Config::writable_config_path();
     let config_exists = config_path.exists();
 
-    let wine_found = config
-        .wine_executable
-        .as_ref()
-        .map(|p| Path::new(p).exists())
-        .unwrap_or(false);
+    let wine_found = if cfg!(target_os = "windows") {
+        true
+    } else {
+        config
+            .wine_executable
+            .as_ref()
+            .map(|p| Path::new(p).exists())
+            .unwrap_or(false)
+    };
     let wine_path = config.wine_executable.clone();
 
     let mt5_dir_found = config

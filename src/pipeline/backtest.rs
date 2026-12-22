@@ -246,22 +246,32 @@ impl BacktestPipeline {
         self.log_progress(&progress_log, "BACKTEST").await;
 
         // Get MT5 paths
-        let mt5_dir = self
+        let data_dir = self
             .config
-            .mt5_dir()
+            .data_dir()
             .ok_or_else(|| anyhow!("MT5 directory not configured"))?;
+        #[cfg(target_os = "windows")]
+        let (wine_exe, wine_prefix) = ("", std::path::PathBuf::new());
+        #[cfg(not(target_os = "windows"))]
         let wine_exe = self
             .config
             .wine_executable
-            .as_ref()
+            .as_deref()
             .ok_or_else(|| anyhow!("wine_executable not configured"))?;
-        let wine_prefix = mt5_dir
-            .parent()
-            .and_then(|p| p.parent())
-            .and_then(|p| p.parent())
-            .map(|p| p.to_path_buf())
-            .ok_or_else(|| anyhow!("Could not determine Wine prefix from terminal_dir"))?;
-        let reports_dir = mt5_dir.join("reports");
+        #[cfg(not(target_os = "windows"))]
+        let wine_prefix = {
+            let mt5_dir = self
+                .config
+                .mt5_dir()
+                .ok_or_else(|| anyhow!("MT5 directory not configured"))?;
+            mt5_dir
+                .parent()
+                .and_then(|p| p.parent())
+                .and_then(|p| p.parent())
+                .map(|p| p.to_path_buf())
+                .ok_or_else(|| anyhow!("Could not determine Wine prefix from terminal_dir"))?
+        };
+        let reports_dir = data_dir.join("reports");
         fs::create_dir_all(&reports_dir)?;
 
         // Kill first — MT5 writes terminal.ini on exit, which would clobber
@@ -270,7 +280,7 @@ impl BacktestPipeline {
 
         // Write params *after* MT5 is dead so nothing can overwrite them.
         let ini_content = self.build_backtest_ini(&params, &report_id)?;
-        let config_host = wine_prefix.join("drive_c").join("backtest_config.ini");
+        let config_host = Self::backtest_config_path(&wine_prefix);
         fs::write(&config_host, ini_content.as_bytes())?;
         self.update_terminal_ini(&params, &report_id)?;
 
@@ -497,9 +507,7 @@ impl BacktestPipeline {
                             "Backtest {}: killing MT5 after report extraction (shutdown=false)",
                             report_id
                         );
-                        let _ = std::process::Command::new("pkill")
-                            .args(["-TERM", "-f", "terminal64\\.exe"])
-                            .output();
+                        Self::terminate_mt5_process(false);
                     }
                     Self::update_job_status(
                         &report_dir,
@@ -583,13 +591,9 @@ impl BacktestPipeline {
                             "Backtest {}: killing MT5 after inactivity+HTML-wait window",
                             report_id
                         );
-                        let _ = std::process::Command::new("pkill")
-                            .args(["-TERM", "-f", "terminal64\\.exe"])
-                            .output();
+                        Self::terminate_mt5_process(false);
                         sleep(Duration::from_secs(2)).await;
-                        let _ = std::process::Command::new("pkill")
-                            .args(["-KILL", "-f", "terminal64\\.exe"])
-                            .output();
+                        Self::terminate_mt5_process(true);
 
                         if let Some(path) = html_found {
                             tracing::info!(
@@ -1322,27 +1326,37 @@ impl BacktestPipeline {
     }
 
     async fn run_backtest(&self, params: &BacktestParams, report_id: &str) -> Result<PathBuf> {
-        let mt5_dir = self
+        let data_dir = self
             .config
-            .mt5_dir()
+            .data_dir()
             .ok_or_else(|| anyhow!("MT5 directory not configured"))?;
 
+        #[cfg(target_os = "windows")]
+        let (wine_exe, wine_prefix) = ("", std::path::PathBuf::new());
+        #[cfg(not(target_os = "windows"))]
         let wine_exe = self
             .config
             .wine_executable
-            .as_ref()
+            .as_deref()
             .ok_or_else(|| anyhow!("wine_executable not configured"))?;
 
         // mt5_dir = {prefix}/drive_c/Program Files/MetaTrader 5
         // WINEPREFIX = three levels up
-        let wine_prefix = mt5_dir
-            .parent() // .../drive_c/Program Files
-            .and_then(|p| p.parent()) // .../drive_c
-            .and_then(|p| p.parent()) // .../<prefix>
-            .map(|p| p.to_path_buf())
-            .ok_or_else(|| anyhow!("Could not determine Wine prefix from terminal_dir"))?;
+        #[cfg(not(target_os = "windows"))]
+        let wine_prefix = {
+            let mt5_dir = self
+                .config
+                .mt5_dir()
+                .ok_or_else(|| anyhow!("MT5 directory not configured"))?;
+            mt5_dir
+                .parent() // .../drive_c/Program Files
+                .and_then(|p| p.parent()) // .../drive_c
+                .and_then(|p| p.parent()) // .../<prefix>
+                .map(|p| p.to_path_buf())
+                .ok_or_else(|| anyhow!("Could not determine Wine prefix from terminal_dir"))?
+        };
 
-        let reports_dir = mt5_dir.join("reports");
+        let reports_dir = data_dir.join("reports");
         fs::create_dir_all(&reports_dir)?;
 
         // Kill first — MT5 writes terminal.ini on exit, which would clobber
@@ -1351,7 +1365,7 @@ impl BacktestPipeline {
 
         // Write params *after* MT5 is dead so nothing can overwrite them.
         let ini_content = self.build_backtest_ini(params, report_id)?;
-        let config_host = wine_prefix.join("drive_c").join("backtest_config.ini");
+        let config_host = Self::backtest_config_path(&wine_prefix);
         fs::write(&config_host, ini_content.as_bytes())?;
         self.update_terminal_ini(params, report_id)?;
 
@@ -1444,7 +1458,7 @@ impl BacktestPipeline {
     fn update_terminal_ini(&self, params: &BacktestParams, report_id: &str) -> Result<()> {
         let mt5_dir = self
             .config
-            .mt5_dir()
+            .data_dir()
             .ok_or_else(|| anyhow!("MT5 directory not configured"))?;
         // Portable mode uses config/ inside the install dir; non-portable uses the root.
         let terminal_ini = if mt5_dir.join("config").exists() {
@@ -1609,7 +1623,54 @@ impl BacktestPipeline {
     ///   Relies on terminal.ini for backtest config (more reliable than /config:).
     /// - macOS CrossOver / Linux Wine: standard WINEPREFIX + wine64 direct invocation.
     ///   Also relies on terminal.ini for backtest config.
+    fn backtest_config_path(wine_prefix: &Path) -> PathBuf {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = wine_prefix;
+            std::env::temp_dir().join("mt5_backtest_config.ini")
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            wine_prefix.join("drive_c").join("backtest_config.ini")
+        }
+    }
+
+    fn terminate_mt5_process(force: bool) {
+        #[cfg(target_os = "windows")]
+        {
+            let mut cmd = Command::new("taskkill");
+            cmd.args(["/IM", "terminal64.exe"]);
+            if force {
+                cmd.arg("/F");
+            }
+            let _ = cmd.output();
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let sig = if force { "-KILL" } else { "-TERM" };
+            let _ = Command::new("pkill")
+                .args([sig, "-f", "terminal64\\.exe"])
+                .output();
+        }
+    }
+
     fn build_wine_launch(&self, wine_exe: &str, wine_prefix: &Path) -> Result<Command> {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = (wine_exe, wine_prefix);
+            let mt5_dir = self
+                .config
+                .mt5_dir()
+                .ok_or_else(|| anyhow!("MT5 directory not configured"))?;
+            let terminal_exe = mt5_dir.join("terminal64.exe");
+            let config_path = Self::backtest_config_path(wine_prefix);
+            let mut cmd = Command::new(&terminal_exe);
+            cmd.arg(format!("/config:{}", config_path.display()))
+                .current_dir(&mt5_dir);
+            return Ok(cmd);
+        }
+
+        #[cfg(not(target_os = "windows"))]
         if wine_exe.contains("MetaTrader 5.app") {
             // macOS MT5.app — the Swift launcher ignores --args so we can't pass
             // /config: via `open`. Instead, write a temp shell script that sets
@@ -1776,6 +1837,27 @@ impl BacktestPipeline {
     }
 
     async fn kill_mt5(&self) -> Result<()> {
+        #[cfg(target_os = "windows")]
+        {
+            if !Self::is_mt5_running() {
+                return Ok(());
+            }
+            tracing::info!("Stopping existing MT5 instance...");
+            Self::terminate_mt5_process(true);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while Self::is_mt5_running() {
+                if tokio::time::Instant::now() >= deadline {
+                    tracing::warn!("terminal64.exe still alive after 10 s — proceeding anyway");
+                    break;
+                }
+                sleep(Duration::from_millis(500)).await;
+            }
+            sleep(Duration::from_millis(500)).await;
+            return Ok(());
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
         let patterns = Self::mt5_process_patterns();
 
         let running = patterns.iter().any(|pat| {
@@ -1834,9 +1916,23 @@ impl BacktestPipeline {
         sleep(Duration::from_millis(500)).await;
 
         Ok(())
+        }
     }
 
     fn is_mt5_running() -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            return Command::new("tasklist")
+                .args(["/FI", "IMAGENAME eq terminal64.exe", "/NH"])
+                .output()
+                .map(|o| {
+                    String::from_utf8_lossy(&o.stdout)
+                        .to_lowercase()
+                        .contains("terminal64.exe")
+                })
+                .unwrap_or(false);
+        }
+        #[cfg(not(target_os = "windows"))]
         Self::mt5_process_patterns().iter().any(|pat| {
             Command::new("pgrep")
                 .args(["-f", pat.as_str()])

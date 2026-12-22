@@ -56,11 +56,15 @@ impl MqlCompiler {
             ));
         }
 
+        #[cfg(target_os = "windows")]
+        let (wine_exe, wine_prefix) = ("", std::path::PathBuf::new());
+        #[cfg(not(target_os = "windows"))]
         let wine_exe = self
             .config
             .wine_executable
-            .as_ref()
+            .as_deref()
             .ok_or_else(|| anyhow!("wine_executable not configured"))?;
+        #[cfg(not(target_os = "windows"))]
         let wine_prefix = self.get_wine_prefix(&mt5_dir)?;
 
         let ea_name = source_path
@@ -68,8 +72,12 @@ impl MqlCompiler {
             .and_then(|s| s.to_str())
             .ok_or_else(|| anyhow!("Invalid source file name"))?;
 
-        // Stage to /tmp to avoid spaces in path (wine /compile: chokes on spaces)
-        let stage_dir = std::path::PathBuf::from(format!("/tmp/mt5_compile_{}", ea_name));
+        // Stage to temp dir to avoid spaces in path (metaeditor /compile: chokes on spaces)
+        let stage_dir = if cfg!(target_os = "windows") {
+            std::env::temp_dir().join(format!("mt5_compile_{}", ea_name))
+        } else {
+            std::path::PathBuf::from(format!("/tmp/mt5_compile_{}", ea_name))
+        };
         if stage_dir.exists() {
             fs::remove_dir_all(&stage_dir)?;
         }
@@ -291,6 +299,22 @@ impl MqlCompiler {
     ) -> Result<()> {
         let mt5_dir = metaeditor.parent().unwrap_or(metaeditor);
 
+        #[cfg(target_os = "windows")]
+        {
+            let _ = (wine_exe, wine_prefix);
+            let compile_future = tokio::process::Command::new(metaeditor)
+                .arg(format!("/compile:{}", source_mq5.display()))
+                .arg("/log")
+                .current_dir(mt5_dir)
+                .output();
+            let result = tokio_timeout(timeout, compile_future).await.map_err(|_| {
+                anyhow!("Compilation timed out after {} seconds", timeout.as_secs())
+            })?;
+            result?;
+            return Ok(());
+        }
+
+        #[cfg(not(target_os = "windows"))]
         if wine_exe.contains("MetaTrader 5.app") {
             let wine_bin = Path::new(wine_exe);
             let wine_root = wine_bin

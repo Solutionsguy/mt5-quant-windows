@@ -91,7 +91,9 @@ impl McpServer {
             .await
             .unwrap_or(false);
 
-            let wine_ok = if let Some(wine) = &config.wine_executable {
+            let wine_ok = if cfg!(target_os = "windows") {
+                true
+            } else if let Some(wine) = &config.wine_executable {
                 let wine = wine.clone();
                 tokio::task::spawn_blocking(move || std::path::Path::new(&wine).exists())
                     .await

@@ -188,36 +188,37 @@ impl Config {
 
         // 2. Find MT5 terminal directory ------------------------------------
         if let Some(mt5_dir) = Self::find_mt5_dir(&home) {
+            let data_dir = Self::find_mt5_data_dir(&mt5_dir);
             cfg.experts_dir = Some(
-                mt5_dir
+                data_dir
                     .join("MQL5")
                     .join("Experts")
                     .to_string_lossy()
                     .to_string(),
             );
             cfg.indicators_dir = Some(
-                mt5_dir
+                data_dir
                     .join("MQL5")
                     .join("Indicators")
                     .to_string_lossy()
                     .to_string(),
             );
             cfg.scripts_dir = Some(
-                mt5_dir
+                data_dir
                     .join("MQL5")
                     .join("Scripts")
                     .to_string_lossy()
                     .to_string(),
             );
             cfg.tester_profiles_dir = Some(
-                mt5_dir
+                data_dir
                     .join("MQL5")
                     .join("Profiles")
                     .join("Tester")
                     .to_string_lossy()
                     .to_string(),
             );
-            cfg.tester_cache_dir = Some(mt5_dir.join("Tester").to_string_lossy().to_string());
+            cfg.tester_cache_dir = Some(data_dir.join("Tester").to_string_lossy().to_string());
             cfg.terminal_dir = Some(mt5_dir.to_string_lossy().to_string());
         }
 
@@ -232,7 +233,11 @@ impl Config {
         cfg.backtest_model = Some(0);
         cfg.backtest_timeframe = Some("M5".into());
         cfg.backtest_timeout = Some(900);
-        cfg.opt_log_dir = Some("/tmp".into());
+        cfg.opt_log_dir = Some(if cfg!(target_os = "windows") {
+            std::env::temp_dir().to_string_lossy().to_string()
+        } else {
+            "/tmp".into()
+        });
         cfg.opt_min_agents = Some(1);
         cfg.opt_max_agents = Some(20);
 
@@ -240,6 +245,13 @@ impl Config {
     }
 
     fn find_wine(home: &Path) -> Option<String> {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = home;
+            return None;
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
         let candidates: &[PathBuf] = &[
             // macOS: bundled with the official MT5 app (binary is just named 'wine' on recent builds)
             PathBuf::from("/Applications/MetaTrader 5.app/Contents/SharedSupport/wine/bin/wine"),
@@ -263,9 +275,26 @@ impl Config {
             .iter()
             .find(|p| p.exists())
             .map(|p| p.to_string_lossy().to_string())
+        }
     }
 
     fn find_mt5_dir(home: &Path) -> Option<PathBuf> {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = home;
+            let mut candidates: Vec<PathBuf> = vec![
+                PathBuf::from(r"C:\Program Files\MetaTrader 5"),
+                PathBuf::from(r"C:\Program Files (x86)\MetaTrader 5"),
+            ];
+            if let Ok(pf) = std::env::var("ProgramFiles") {
+                candidates.push(Path::new(&pf).join("MetaTrader 5"));
+            }
+            return candidates
+                .into_iter()
+                .find(|p| p.is_dir() && p.join("terminal64.exe").exists());
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
         let mut candidates: Vec<PathBuf> = vec![
             // macOS: official MT5 app Wine prefix
             home.join("Library/Application Support/net.metaquotes.wine.metatrader5/drive_c/Program Files/MetaTrader 5"),
@@ -285,12 +314,33 @@ impl Config {
         }
 
         candidates.into_iter().find(|p| p.is_dir())
+        }
+    }
+
+    fn find_mt5_data_dir(mt5_dir: &Path) -> PathBuf {
+        // Portable mode or Wine: MQL5 lives directly inside mt5_dir
+        if mt5_dir.join("MQL5").is_dir() {
+            return mt5_dir.to_path_buf();
+        }
+        #[cfg(target_os = "windows")]
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let terminals_root = Path::new(&appdata).join("MetaQuotes").join("Terminal");
+            if let Ok(entries) = fs::read_dir(&terminals_root) {
+                for entry in entries.filter_map(|e| e.ok()) {
+                    let path = entry.path();
+                    if path.is_dir() && path.join("MQL5").join("Experts").is_dir() {
+                        return path;
+                    }
+                }
+            }
+        }
+        mt5_dir.to_path_buf()
     }
 
     fn detect_display_mode() -> String {
-        // On macOS the MT5 native app handles display via its bundled Wine —
+        // On macOS and Windows the MT5 native app handles display natively —
         // no Xvfb needed.
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
             return "gui".into();
         }
         // Linux: use headless (Xvfb) when no X display is available.
@@ -528,6 +578,25 @@ impl Config {
             .map(|d| Path::new(d).to_path_buf())
     }
 
+    /// Return the MT5 data directory (containing MQL5/, Tester/, config/, reports/).
+    /// On Wine/portable installs this equals `mt5_dir()`; on standard Windows installs
+    /// this is `%APPDATA%\MetaQuotes\Terminal\<HASH>`.
+    pub fn data_dir(&self) -> Option<PathBuf> {
+        if let Some(experts) = &self.experts_dir {
+            if let Some(mql5) = Path::new(experts).parent() {
+                if let Some(data) = mql5.parent() {
+                    return Some(data.to_path_buf());
+                }
+            }
+        }
+        if let Some(tester) = &self.tester_cache_dir {
+            if let Some(data) = Path::new(tester).parent() {
+                return Some(data.to_path_buf());
+            }
+        }
+        self.mt5_dir()
+    }
+
     /// Scan the tester's own history store for symbols with downloaded data.
     ///
     /// MT5 maintains two separate history trees:
@@ -542,7 +611,7 @@ impl Config {
     ///
     /// If `server_filter` is provided only that server's directory is scanned.
     pub fn discover_symbols(&self, server_filter: Option<&str>) -> Vec<String> {
-        let mt5_dir = match self.mt5_dir() {
+        let mt5_dir = match self.data_dir() {
             Some(d) => d,
             None => return Vec::new(),
         };

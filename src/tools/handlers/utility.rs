@@ -1393,6 +1393,40 @@ pub async fn handle_check_mt5_process(_config: &Config, _args: &Value) -> Result
         }
     }
 
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(output) = Command::new("tasklist")
+            .args(["/FO", "CSV", "/NH"])
+            .output()
+        {
+            let content = String::from_utf8_lossy(&output.stdout);
+            let mut processes = Vec::new();
+            let mut mt5_count = 0;
+
+            for line in content.lines() {
+                let line_lower = line.to_lowercase();
+                if line_lower.contains("terminal64.exe") || line_lower.contains("metatrader") {
+                    let cols: Vec<&str> = line
+                        .split(',')
+                        .map(|s| s.trim().trim_matches('"'))
+                        .collect();
+                    if cols.len() >= 5 {
+                        processes.push(json!({
+                            "pid": cols[1],
+                            "mem": cols[4],
+                            "command": cols[0],
+                        }));
+                        mt5_count += 1;
+                    }
+                }
+            }
+
+            result["processes"] = json!(processes);
+            result["is_running"] = json!(mt5_count > 0);
+            result["total_instances"] = json!(mt5_count);
+        }
+    }
+
     Ok(json!({
         "content": [{ "type": "text", "text": result.to_string() }],
         "isError": false
@@ -1406,8 +1440,8 @@ pub async fn handle_kill_mt5_process(_config: &Config, args: &Value) -> Result<V
     let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
     let pid = args.get("pid").and_then(|v| v.as_str());
 
-    let mut killed = Vec::new();
-    let mut failed = Vec::new();
+    let mut killed: Vec<String> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
@@ -1451,6 +1485,31 @@ pub async fn handle_kill_mt5_process(_config: &Config, args: &Value) -> Result<V
             {
                 let _ = Command::new("killall").arg("cxstart").output();
             }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("taskkill");
+        if let Some(target_pid) = pid {
+            cmd.args(["/PID", target_pid]);
+        } else {
+            cmd.args(["/IM", "terminal64.exe"]);
+        }
+        if force {
+            cmd.arg("/F");
+        }
+        match cmd.output() {
+            Ok(out) if out.status.success() => {
+                killed.push(pid.unwrap_or("terminal64.exe").to_string());
+            }
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                if !err.is_empty() && !err.to_lowercase().contains("not found") {
+                    failed.push(err);
+                }
+            }
+            Err(e) => failed.push(e.to_string()),
         }
     }
 

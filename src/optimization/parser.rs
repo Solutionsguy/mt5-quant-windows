@@ -59,6 +59,9 @@ impl OptimizationParser {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow!("wine_prefix not in job metadata"))?;
 
+        #[cfg(target_os = "windows")]
+        let base_path = Path::new(wine_prefix).join("mt5mcp_opt_report");
+        #[cfg(not(target_os = "windows"))]
         let base_path = Path::new(wine_prefix).join("drive_c/mt5mcp_opt_report");
 
         // Try different extensions
