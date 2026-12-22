@@ -447,6 +447,7 @@ impl OptimizationRunner {
         Ok(())
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn get_wine_prefix_dir(&self, mt5_dir: &str) -> Result<PathBuf> {
         let path = Path::new(mt5_dir);
         // Go up three levels: .../drive_c/Program Files/MetaTrader 5 -> .../net.metaquotes.wine.metatrader5
@@ -639,7 +640,7 @@ impl OptimizationRunner {
         Ok(result)
     }
 
-    fn is_process_running(&self, pid: u32) -> bool {
+    fn is_process_running(&self, _pid: u32) -> bool {
         #[cfg(unix)]
         {
             Command::new("kill")

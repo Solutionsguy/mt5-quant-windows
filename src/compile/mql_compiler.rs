@@ -311,70 +311,72 @@ impl MqlCompiler {
                 anyhow!("Compilation timed out after {} seconds", timeout.as_secs())
             })?;
             result?;
-            return Ok(());
+            Ok(())
         }
 
         #[cfg(not(target_os = "windows"))]
-        if wine_exe.contains("MetaTrader 5.app") {
-            let wine_bin = Path::new(wine_exe);
-            let wine_root = wine_bin
-                .parent()
-                .and_then(|p| p.parent())
-                .map(|p| p.to_path_buf())
-                .ok_or_else(|| anyhow!("Cannot derive Wine root"))?;
-            let dyld = format!(
-                "{}:{}:/usr/lib:/usr/local/lib",
-                wine_root.join("lib").join("external").display(),
-                wine_root.join("lib").display(),
-            );
-            let editor_host = wine_prefix
-                .join("drive_c")
-                .join("Program Files")
-                .join("MetaTrader 5")
-                .join("MetaEditor64.exe");
-            let script = format!(
-                "#!/bin/sh\n\
+        {
+            if wine_exe.contains("MetaTrader 5.app") {
+                let wine_bin = Path::new(wine_exe);
+                let wine_root = wine_bin
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .map(|p| p.to_path_buf())
+                    .ok_or_else(|| anyhow!("Cannot derive Wine root"))?;
+                let dyld = format!(
+                    "{}:{}:/usr/lib:/usr/local/lib",
+                    wine_root.join("lib").join("external").display(),
+                    wine_root.join("lib").display(),
+                );
+                let editor_host = wine_prefix
+                    .join("drive_c")
+                    .join("Program Files")
+                    .join("MetaTrader 5")
+                    .join("MetaEditor64.exe");
+                let script = format!(
+                    "#!/bin/sh\n\
                  export DYLD_FALLBACK_LIBRARY_PATH='{dyld}'\n\
                  export WINEPREFIX='{prefix}'\n\
                  export WINEDEBUG='-all'\n\
                  cd '{mt5_dir}'\n\
                  '{wine}' '{editor}' '/compile:{src}' /log 2>/dev/null\n",
-                dyld = dyld,
-                prefix = wine_prefix.display(),
-                wine = wine_exe,
-                editor = editor_host.display(),
-                mt5_dir = mt5_dir.display(),
-                src = source_mq5.display(),
-            );
-            let script_path = std::env::temp_dir().join("mt5_compile.sh");
-            fs::write(&script_path, &script)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755))?;
+                    dyld = dyld,
+                    prefix = wine_prefix.display(),
+                    wine = wine_exe,
+                    editor = editor_host.display(),
+                    mt5_dir = mt5_dir.display(),
+                    src = source_mq5.display(),
+                );
+                let script_path = std::env::temp_dir().join("mt5_compile.sh");
+                fs::write(&script_path, &script)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755))?;
+                }
+                let compile_future = tokio::process::Command::new("/bin/sh")
+                    .arg(&script_path)
+                    .output();
+                let result = tokio_timeout(timeout, compile_future).await.map_err(|_| {
+                    anyhow!("Compilation timed out after {} seconds", timeout.as_secs())
+                })?;
+                result?;
+            } else {
+                let compile_future = tokio::process::Command::new(wine_exe)
+                    .arg(metaeditor)
+                    .arg(format!("/compile:{}", source_mq5.display()))
+                    .arg("/log")
+                    .env("WINEPREFIX", wine_prefix)
+                    .env("WINEDEBUG", "-all")
+                    .current_dir(mt5_dir)
+                    .output();
+                let result = tokio_timeout(timeout, compile_future).await.map_err(|_| {
+                    anyhow!("Compilation timed out after {} seconds", timeout.as_secs())
+                })?;
+                result?;
             }
-            let compile_future = tokio::process::Command::new("/bin/sh")
-                .arg(&script_path)
-                .output();
-            let result = tokio_timeout(timeout, compile_future).await.map_err(|_| {
-                anyhow!("Compilation timed out after {} seconds", timeout.as_secs())
-            })?;
-            result?;
-        } else {
-            let compile_future = tokio::process::Command::new(wine_exe)
-                .arg(metaeditor)
-                .arg(format!("/compile:{}", source_mq5.display()))
-                .arg("/log")
-                .env("WINEPREFIX", wine_prefix)
-                .env("WINEDEBUG", "-all")
-                .current_dir(mt5_dir)
-                .output();
-            let result = tokio_timeout(timeout, compile_future).await.map_err(|_| {
-                anyhow!("Compilation timed out after {} seconds", timeout.as_secs())
-            })?;
-            result?;
+            Ok(())
         }
-        Ok(())
     }
 
     fn read_log(log_path: &Path) -> String {
@@ -394,6 +396,7 @@ impl MqlCompiler {
         }
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn get_wine_prefix(&self, mt5_dir: &Path) -> Result<PathBuf> {
         mt5_dir
             .parent()

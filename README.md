@@ -1,8 +1,10 @@
-# MT5-Quant
+# MT5-Quant (Windows, macOS & Linux)
 
-[![OpenSSF Scorecard](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/masdevid/mt5-quant/badges/badge.json)](https://scorecard.dev/viewer/?uri=github.com/masdevid/mt5-quant) [![CII Best Practices](https://bestpractices.coreinfrastructure.org/projects/14227/badge)](https://bestpractices.coreinfrastructure.org/projects/14227) [![Rust CI](https://github.com/masdevid/mt5-quant/actions/workflows/rust.yml/badge.svg)](https://github.com/masdevid/mt5-quant/actions/workflows/rust.yml) [![crates.io](https://img.shields.io/crates/v/mt5-quant.svg)](https://crates.io/crates/mt5-quant) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![CodeQL](https://img.shields.io/badge/CodeQL-enabled-brightgreen)](https://github.com/masdevid/mt5-quant/security/code-scanning)
+[![Rust CI](https://github.com/Solutionsguy/mt5-quant-windows/actions/workflows/rust.yml/badge.svg)](https://github.com/Solutionsguy/mt5-quant-windows/actions/workflows/rust.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![CodeQL](https://github.com/Solutionsguy/mt5-quant-windows/security/code-scanning)
 
-**MCP server for MT5 strategy development on macOS/Linux.** 89 tools to compile, backtest, analyze, optimize, debug crashes, and manage MQL5 Expert Advisors — no Windows required.
+**Native Windows, macOS, and Linux MCP server for MetaTrader 5 (MT5) strategy development.** 89 tools to compile, backtest, analyze, optimize, debug crashes, and manage MQL5 Expert Advisors — **runs natively on Windows without Wine** (and via Wine on macOS/Linux).
+
+> Forked from [masdevid/mt5-quant](https://github.com/masdevid/mt5-quant) with full native Windows support (`terminal64.exe`, `metaeditor64.exe`, `%APPDATA%\MetaQuotes\Terminal\<HASH>` auto-discovery, and `tasklist`/`taskkill` process management).
 
 ```
 You: "Backtest MyEA Jan-Mar, what caused the February drawdown?"
@@ -19,17 +21,46 @@ Claude: [compile → clean → backtest → analyze 1,847 deals]
 
 | | MT5-Quant | Others |
 |---|---|---|
-| **Platform** | macOS/Linux native | Windows only |
+| **Platform** | Windows native (no Wine) + macOS/Linux (Wine) | Windows only |
 | **Backtest pipeline** | ✅ Full (compile → run → analyze) | ✅ Via MT5 Python package |
 | **Deal-level analytics** | ✅ 19 dimensions, DB-backed | ❌ |
 | **Report organization** | ✅ SQLite (reports + deals) + search + history | ❌ |
-| **MQL5 compilation** | ✅ Headless (MetaEditor via Wine, no GUI) | ⚠️ Via GUI or terminal |
+| **MQL5 compilation** | ✅ Headless (`metaeditor64.exe` native on Windows / Wine on Unix) | ⚠️ Via GUI or terminal |
 | **Optimization** | ✅ Background + results parsing + .set generation | ⚠️ Terminal only, no parsing |
-| **Crash debugging** | ✅ Wine/MT5 diagnostics | ❌ |
+| **Crash debugging** | ✅ MT5/Wine diagnostics | ❌ |
 
 **Others** typically run on Windows using the [MetaTrader5 Python package](https://pypi.org/project/MetaTrader5/), providing full terminal operations. MT5-Quant fills the gap: **organizing backtest reports, extracting deal-level insights, and managing optimization workflows** — none of which MT5 or its Python API expose natively.
 
-## Quick Start
+## Quick Start (Windows)
+
+### Build from source on Windows
+
+Requires [Rust](https://rustup.rs/) (`msvc` with VS Build Tools, or `x86_64-pc-windows-gnu` with MSYS2 MinGW64 `gcc`):
+
+```powershell
+git clone https://github.com/Solutionsguy/mt5-quant-windows.git
+cd mt5-quant-windows
+cargo build --release
+```
+
+The binary is created at `target\release\mt5-quant.exe`. On first run, it automatically discovers:
+- `C:\Program Files\MetaTrader 5` (`terminal64.exe` and `metaeditor64.exe`)
+- `%APPDATA%\MetaQuotes\Terminal\<HASH>` (`MQL5\Experts`, `Indicators`, `Scripts`, `Profiles\Tester`, `Tester`, `config\common.ini`)
+
+### Register with your MCP client (Windows)
+
+```json
+{
+  "mcpServers": {
+    "mt5-quant": {
+      "command": "C:\\path\\to\\mt5-quant-windows\\target\\release\\mt5-quant.exe",
+      "args": ["--stdio"]
+    }
+  }
+}
+```
+
+## Quick Start (macOS / Linux)
 
 ### Install MT5-Quant
 

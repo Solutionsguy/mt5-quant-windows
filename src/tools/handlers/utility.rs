@@ -1537,6 +1537,7 @@ pub async fn handle_kill_mt5_process(_config: &Config, args: &Value) -> Result<V
 pub async fn handle_check_system_resources(_config: &Config, _args: &Value) -> Result<Value> {
     let _os_type = OsType::detect();
 
+    #[allow(unused_mut)]
     let mut result = json!({
         "os_context": get_os_context(),
         "disk_space": null,

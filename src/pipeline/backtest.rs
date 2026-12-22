@@ -1667,87 +1667,89 @@ impl BacktestPipeline {
             let mut cmd = Command::new(&terminal_exe);
             cmd.arg(format!("/config:{}", config_path.display()))
                 .current_dir(&mt5_dir);
-            return Ok(cmd);
+            Ok(cmd)
         }
 
         #[cfg(not(target_os = "windows"))]
-        if wine_exe.contains("MetaTrader 5.app") {
-            // macOS MT5.app — the Swift launcher ignores --args so we can't pass
-            // /config: via `open`. Instead, write a temp shell script that sets
-            // DYLD_FALLBACK_LIBRARY_PATH and invokes wine64 directly.
-            // Shell scripts bypass the SIP restriction that strips DYLD_* vars
-            // when Rust spawns a codesigned binary as a direct child process.
-            // NOTE: We rely on terminal.ini for config instead of /config: because
-            // MT5.app's bundled wine64 doesn't reliably handle /config: arguments.
-            let wine_bin = Path::new(wine_exe);
-            let wine_root = wine_bin
-                .parent() // bin/
-                .and_then(|p| p.parent()) // wine/
-                .map(|p| p.to_path_buf())
-                .ok_or_else(|| anyhow!("Cannot derive Wine root from wine_exe"))?;
+        {
+            if wine_exe.contains("MetaTrader 5.app") {
+                // macOS MT5.app — the Swift launcher ignores --args so we can't pass
+                // /config: via `open`. Instead, write a temp shell script that sets
+                // DYLD_FALLBACK_LIBRARY_PATH and invokes wine64 directly.
+                // Shell scripts bypass the SIP restriction that strips DYLD_* vars
+                // when Rust spawns a codesigned binary as a direct child process.
+                // NOTE: We rely on terminal.ini for config instead of /config: because
+                // MT5.app's bundled wine64 doesn't reliably handle /config: arguments.
+                let wine_bin = Path::new(wine_exe);
+                let wine_root = wine_bin
+                    .parent() // bin/
+                    .and_then(|p| p.parent()) // wine/
+                    .map(|p| p.to_path_buf())
+                    .ok_or_else(|| anyhow!("Cannot derive Wine root from wine_exe"))?;
 
-            let ext_libs = wine_root.join("lib").join("external");
-            let wine_libs = wine_root.join("lib");
-            let dyld = format!(
-                "{}:{}:/usr/lib:/usr/local/lib",
-                ext_libs.display(),
-                wine_libs.display()
-            );
+                let ext_libs = wine_root.join("lib").join("external");
+                let wine_libs = wine_root.join("lib");
+                let dyld = format!(
+                    "{}:{}:/usr/lib:/usr/local/lib",
+                    ext_libs.display(),
+                    wine_libs.display()
+                );
 
-            // Use host path for the exe; use /config: with backslash-escaped path
-            let terminal_host = wine_prefix
-                .join("drive_c")
-                .join("Program Files")
-                .join("MetaTrader 5")
-                .join("terminal64.exe");
+                // Use host path for the exe; use /config: with backslash-escaped path
+                let terminal_host = wine_prefix
+                    .join("drive_c")
+                    .join("Program Files")
+                    .join("MetaTrader 5")
+                    .join("terminal64.exe");
 
-            // /config: triggers the Strategy Tester to auto-start.
-            // terminal.ini is also patched with the same params as a belt-and-suspenders.
-            let config_win = r"C:\backtest_config.ini";
-            let script = format!(
-                "#!/bin/sh\n\
+                // /config: triggers the Strategy Tester to auto-start.
+                // terminal.ini is also patched with the same params as a belt-and-suspenders.
+                let config_win = r"C:\backtest_config.ini";
+                let script = format!(
+                    "#!/bin/sh\n\
                  export DYLD_FALLBACK_LIBRARY_PATH='{dyld}'\n\
                  export WINEPREFIX='{prefix}'\n\
                  export WINEDEBUG='-all'\n\
                  nohup '{wine}' '{terminal}' '/config:{config}' \
                      >/dev/null 2>&1 &\n",
-                dyld = dyld,
-                prefix = wine_prefix.display(),
-                wine = wine_exe,
-                terminal = terminal_host.display(),
-                config = config_win,
-            );
+                    dyld = dyld,
+                    prefix = wine_prefix.display(),
+                    wine = wine_exe,
+                    terminal = terminal_host.display(),
+                    config = config_win,
+                );
 
-            let script_path = std::env::temp_dir().join("mt5_backtest_launch.sh");
+                let script_path = std::env::temp_dir().join("mt5_backtest_launch.sh");
 
-            // Always rewrite: script content changes per backtest (DYLD paths are
-            // dynamic) and we must ensure +x permissions are set every time.
-            fs::write(&script_path, &script)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755))?;
+                // Always rewrite: script content changes per backtest (DYLD paths are
+                // dynamic) and we must ensure +x permissions are set every time.
+                fs::write(&script_path, &script)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755))?;
+                }
+                tracing::debug!("Wrote launch script: {}", script_path.display());
+
+                tracing::info!(
+                    "Launching MT5 via shell script (terminal.ini mode): {}",
+                    script_path.display()
+                );
+                let mut cmd = Command::new("/bin/sh");
+                cmd.arg(&script_path);
+                return Ok(cmd);
             }
-            tracing::debug!("Wrote launch script: {}", script_path.display());
 
-            tracing::info!(
-                "Launching MT5 via shell script (terminal.ini mode): {}",
-                script_path.display()
-            );
-            let mut cmd = Command::new("/bin/sh");
-            cmd.arg(&script_path);
-            return Ok(cmd);
+            // CrossOver / Linux: invoke wine64 directly with /config: to trigger the tester.
+            let terminal_win_path = r"C:\Program Files\MetaTrader 5\terminal64.exe";
+            let config_win = r"C:\backtest_config.ini";
+            let mut cmd = Command::new(wine_exe);
+            cmd.arg(terminal_win_path)
+                .arg(format!("/config:{}", config_win))
+                .env("WINEPREFIX", wine_prefix)
+                .env("WINEDEBUG", "-all");
+            Ok(cmd)
         }
-
-        // CrossOver / Linux: invoke wine64 directly with /config: to trigger the tester.
-        let terminal_win_path = r"C:\Program Files\MetaTrader 5\terminal64.exe";
-        let config_win = r"C:\backtest_config.ini";
-        let mut cmd = Command::new(wine_exe);
-        cmd.arg(terminal_win_path)
-            .arg(format!("/config:{}", config_win))
-            .env("WINEPREFIX", wine_prefix)
-            .env("WINEDEBUG", "-all");
-        Ok(cmd)
     }
 
     /// For /config: INI: path relative to MQL5/Experts/ (e.g. `DPS21\DPS21.ex5`).
@@ -1853,76 +1855,76 @@ impl BacktestPipeline {
                 sleep(Duration::from_millis(500)).await;
             }
             sleep(Duration::from_millis(500)).await;
-            return Ok(());
+            Ok(())
         }
 
         #[cfg(not(target_os = "windows"))]
         {
-        let patterns = Self::mt5_process_patterns();
+            let patterns = Self::mt5_process_patterns();
 
-        let running = patterns.iter().any(|pat| {
-            Command::new("pgrep")
-                .args(["-f", pat.as_str()])
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false)
-        });
-
-        if !running {
-            return Ok(());
-        }
-
-        tracing::info!("Stopping existing MT5 instance...");
-        // SIGKILL immediately — MT5 holds no state we care about preserving.
-        for pat in &patterns {
-            let _ = Command::new("pkill")
-                .args(["-KILL", "-f", pat.as_str()])
-                .output();
-        }
-        // Also kill wineserver so the Wine prefix is fully reset before relaunch.
-        // If wineserver is still alive when the new MT5 spawns, the new Wine
-        // instance may attach to the dying server and never enter tester mode.
-        let _ = Command::new("pkill")
-            .args(["-KILL", "-f", "wineserver"])
-            .output();
-
-        // Poll until wineserver is actually gone (max 10 s) rather than sleeping
-        // a fixed amount. On macOS wineserver cleanup varies from 1 s to 6+ s.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            sleep(Duration::from_millis(500)).await;
-            let ws_alive = Command::new("pgrep")
-                .args(["-f", "wineserver"])
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
-            let mt5_alive = patterns.iter().any(|pat| {
+            let running = patterns.iter().any(|pat| {
                 Command::new("pgrep")
                     .args(["-f", pat.as_str()])
                     .output()
                     .map(|o| o.status.success())
                     .unwrap_or(false)
             });
-            if !ws_alive && !mt5_alive {
-                tracing::info!("MT5 and wineserver fully exited");
-                break;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                tracing::warn!("wineserver still alive after 10 s — proceeding anyway");
-                break;
-            }
-        }
-        // Brief extra pause to let the kernel release sockets and shared memory.
-        sleep(Duration::from_millis(500)).await;
 
-        Ok(())
+            if !running {
+                return Ok(());
+            }
+
+            tracing::info!("Stopping existing MT5 instance...");
+            // SIGKILL immediately — MT5 holds no state we care about preserving.
+            for pat in &patterns {
+                let _ = Command::new("pkill")
+                    .args(["-KILL", "-f", pat.as_str()])
+                    .output();
+            }
+            // Also kill wineserver so the Wine prefix is fully reset before relaunch.
+            // If wineserver is still alive when the new MT5 spawns, the new Wine
+            // instance may attach to the dying server and never enter tester mode.
+            let _ = Command::new("pkill")
+                .args(["-KILL", "-f", "wineserver"])
+                .output();
+
+            // Poll until wineserver is actually gone (max 10 s) rather than sleeping
+            // a fixed amount. On macOS wineserver cleanup varies from 1 s to 6+ s.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                sleep(Duration::from_millis(500)).await;
+                let ws_alive = Command::new("pgrep")
+                    .args(["-f", "wineserver"])
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+                let mt5_alive = patterns.iter().any(|pat| {
+                    Command::new("pgrep")
+                        .args(["-f", pat.as_str()])
+                        .output()
+                        .map(|o| o.status.success())
+                        .unwrap_or(false)
+                });
+                if !ws_alive && !mt5_alive {
+                    tracing::info!("MT5 and wineserver fully exited");
+                    break;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    tracing::warn!("wineserver still alive after 10 s — proceeding anyway");
+                    break;
+                }
+            }
+            // Brief extra pause to let the kernel release sockets and shared memory.
+            sleep(Duration::from_millis(500)).await;
+
+            Ok(())
         }
     }
 
     fn is_mt5_running() -> bool {
         #[cfg(target_os = "windows")]
         {
-            return Command::new("tasklist")
+            Command::new("tasklist")
                 .args(["/FI", "IMAGENAME eq terminal64.exe", "/NH"])
                 .output()
                 .map(|o| {
@@ -1930,7 +1932,7 @@ impl BacktestPipeline {
                         .to_lowercase()
                         .contains("terminal64.exe")
                 })
-                .unwrap_or(false);
+                .unwrap_or(false)
         }
         #[cfg(not(target_os = "windows"))]
         Self::mt5_process_patterns().iter().any(|pat| {
@@ -1970,6 +1972,7 @@ impl BacktestPipeline {
         candidates.into_iter().last().map(|(_, p)| p)
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn mt5_process_patterns() -> Vec<String> {
         if cfg!(target_os = "macos") {
             // macOS: official MT5.app bundle (contains its own Wine runtime)

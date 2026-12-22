@@ -248,33 +248,39 @@ impl Config {
         #[cfg(target_os = "windows")]
         {
             let _ = home;
-            return None;
+            None
         }
         #[cfg(not(target_os = "windows"))]
         {
-        let candidates: &[PathBuf] = &[
-            // macOS: bundled with the official MT5 app (binary is just named 'wine' on recent builds)
-            PathBuf::from("/Applications/MetaTrader 5.app/Contents/SharedSupport/wine/bin/wine"),
-            PathBuf::from("/Applications/MetaTrader 5.app/Contents/SharedSupport/wine/bin/wine64"),
-            // macOS: CrossOver (new versions may use 'wine', older ones 'wine64')
-            home.join("Applications/CrossOver.app/Contents/SharedSupport/CrossOver/wine/bin/wine"),
-            home.join(
-                "Applications/CrossOver.app/Contents/SharedSupport/CrossOver/wine/bin/wine64",
-            ),
-            // macOS: Homebrew Apple Silicon (prefer 'wine', fall back to 'wine64')
-            PathBuf::from("/opt/homebrew/bin/wine"),
-            PathBuf::from("/opt/homebrew/bin/wine64"),
-            // macOS: Homebrew Intel
-            PathBuf::from("/usr/local/bin/wine"),
-            PathBuf::from("/usr/local/bin/wine64"),
-            // Linux
-            PathBuf::from("/usr/bin/wine"),
-            PathBuf::from("/usr/bin/wine64"),
-        ];
-        candidates
-            .iter()
-            .find(|p| p.exists())
-            .map(|p| p.to_string_lossy().to_string())
+            let candidates: &[PathBuf] = &[
+                // macOS: bundled with the official MT5 app (binary is just named 'wine' on recent builds)
+                PathBuf::from(
+                    "/Applications/MetaTrader 5.app/Contents/SharedSupport/wine/bin/wine",
+                ),
+                PathBuf::from(
+                    "/Applications/MetaTrader 5.app/Contents/SharedSupport/wine/bin/wine64",
+                ),
+                // macOS: CrossOver (new versions may use 'wine', older ones 'wine64')
+                home.join(
+                    "Applications/CrossOver.app/Contents/SharedSupport/CrossOver/wine/bin/wine",
+                ),
+                home.join(
+                    "Applications/CrossOver.app/Contents/SharedSupport/CrossOver/wine/bin/wine64",
+                ),
+                // macOS: Homebrew Apple Silicon (prefer 'wine', fall back to 'wine64')
+                PathBuf::from("/opt/homebrew/bin/wine"),
+                PathBuf::from("/opt/homebrew/bin/wine64"),
+                // macOS: Homebrew Intel
+                PathBuf::from("/usr/local/bin/wine"),
+                PathBuf::from("/usr/local/bin/wine64"),
+                // Linux
+                PathBuf::from("/usr/bin/wine"),
+                PathBuf::from("/usr/bin/wine64"),
+            ];
+            candidates
+                .iter()
+                .find(|p| p.exists())
+                .map(|p| p.to_string_lossy().to_string())
         }
     }
 
@@ -289,31 +295,31 @@ impl Config {
             if let Ok(pf) = std::env::var("ProgramFiles") {
                 candidates.push(Path::new(&pf).join("MetaTrader 5"));
             }
-            return candidates
+            candidates
                 .into_iter()
-                .find(|p| p.is_dir() && p.join("terminal64.exe").exists());
+                .find(|p| p.is_dir() && p.join("terminal64.exe").exists())
         }
         #[cfg(not(target_os = "windows"))]
         {
-        let mut candidates: Vec<PathBuf> = vec![
+            let mut candidates: Vec<PathBuf> = vec![
             // macOS: official MT5 app Wine prefix
             home.join("Library/Application Support/net.metaquotes.wine.metatrader5/drive_c/Program Files/MetaTrader 5"),
             // Linux / macOS Homebrew Wine
             home.join(".wine/drive_c/Program Files/MetaTrader 5"),
         ];
 
-        // macOS CrossOver bottles: scan all bottles for an MT5 install
-        let bottles_root = home.join("Library/Application Support/CrossOver/Bottles");
-        if bottles_root.is_dir() {
-            if let Ok(bottles) = fs::read_dir(&bottles_root) {
-                for bottle in bottles.filter_map(|e| e.ok()) {
-                    let mt5 = bottle.path().join("drive_c/Program Files/MetaTrader 5");
-                    candidates.push(mt5);
+            // macOS CrossOver bottles: scan all bottles for an MT5 install
+            let bottles_root = home.join("Library/Application Support/CrossOver/Bottles");
+            if bottles_root.is_dir() {
+                if let Ok(bottles) = fs::read_dir(&bottles_root) {
+                    for bottle in bottles.filter_map(|e| e.ok()) {
+                        let mt5 = bottle.path().join("drive_c/Program Files/MetaTrader 5");
+                        candidates.push(mt5);
+                    }
                 }
             }
-        }
 
-        candidates.into_iter().find(|p| p.is_dir())
+            candidates.into_iter().find(|p| p.is_dir())
         }
     }
 
